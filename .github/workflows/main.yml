@@ -1,0 +1,90 @@
+name: KKI VK News
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: vk-news
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download VK news
+        env:
+          VK_TOKEN: ${{ secrets.VK_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import json
+          import urllib.request
+          import urllib.parse
+
+          params = {
+              "owner_id": "-228134796",
+              "count": 100,
+              "filter": "owner",
+              "access_token": os.environ["VK_TOKEN"],
+              "v": "5.199"
+          }
+
+          request = urllib.request.Request(
+              "https://api.vk.com/method/wall.get",
+              data=urllib.parse.urlencode(params).encode()
+          )
+
+          with urllib.request.urlopen(request, timeout=30) as response:
+              data = json.load(response)
+
+          if "error" in data:
+              raise SystemExit(
+                  "VK API error: " +
+                  str(data["error"].get("error_code"))
+              )
+
+          news = []
+          for post in data["response"]["items"]:
+              photos = []
+              for attachment in post.get("attachments", []):
+                  if attachment.get("type") == "photo":
+                      sizes = attachment["photo"].get("sizes", [])
+                      if sizes:
+                          best = max(
+                              sizes,
+                              key=lambda s: s["width"] * s["height"]
+                          )
+                          photos.append(best["url"])
+
+              news.append({
+                  "id": post["id"],
+                  "date": post["date"],
+                  "text": post.get("text", ""),
+                  "photos": photos,
+                  "url": "https://vk.com/wall-228134796_" + str(post["id"])
+              })
+
+          news.sort(key=lambda p: p["date"], reverse=True)
+
+          with open("news.json", "w", encoding="utf-8") as f:
+              json.dump(news, f, ensure_ascii=False, indent=2)
+
+          print("News downloaded:", len(news))
+          PY
+
+      - name: Save news
+        run: |
+          git config user.name "KKI News Bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add news.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Update VK news"
+            git push
+          fi
